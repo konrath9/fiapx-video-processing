@@ -1,0 +1,96 @@
+# Ambiente completo: docker compose up -d --build
+#   API + página web  http://localhost:8080
+#   RabbitMQ          http://localhost:15672  (fiapx / fiapx)
+#   Mailpit (e-mails) http://localhost:8025
+#   Prometheus        http://localhost:9090
+#   Grafana           http://localhost:3000   (dashboard "FIAP X")
+# Mais workers: docker compose up -d --scale worker=5
+
+x-rabbit: &rabbit
+  RABBITMQ_URL: amqp://fiapx:fiapx@rabbitmq:5672/
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fiapx
+      POSTGRES_PASSWORD: fiapx
+      POSTGRES_DB: fiapx
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fiapx -d fiapx"]
+      interval: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: fiapx
+      RABBITMQ_DEFAULT_PASS: fiapx
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["8025:8025"]
+
+  api:
+    build: { context: ., target: api }
+    environment:
+      <<: *rabbit
+      DATABASE_URL: postgres://fiapx:fiapx@postgres:5432/fiapx
+      JWT_SECRET: ${JWT_SECRET:-troque-este-segredo-fora-do-ambiente-local}
+      SMTP_ADDR: mailpit:1025
+      SMTP_FROM: nao-responda@fiapx.local
+      MAX_UPLOAD_MB: "500"
+    volumes: [dados:/data]
+    ports: ["8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      mailpit: { condition: service_started }
+    restart: unless-stopped
+
+  worker:
+    build: { context: ., target: worker }
+    environment:
+      <<: *rabbit
+      WORKER_CONCURRENCIA: "2"
+    volumes: [dados:/data]
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+    deploy:
+      replicas: 2
+      resources:
+        limits: { cpus: "1", memory: 512M }
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["9090:9090"]
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/fiapx.json
+    volumes:
+      - ./monitoring/grafana:/etc/grafana/provisioning:ro
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+
+volumes:
+  pgdata:
+  rabbitdata:
+  dados: # vídeos enviados e zips gerados, compartilhado entre API e workers

@@ -1,0 +1,8 @@
+# dados locais quando roda fora do Docker
+/data/
+coverage.out
+*.test
+.env
+
+# material de entrega (fica só local)
+docs/roteiro-video.md

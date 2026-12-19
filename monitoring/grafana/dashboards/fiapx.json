@@ -1,0 +1,71 @@
+{
+  "uid": "fiapx",
+  "title": "FIAP X",
+  "refresh": "5s",
+  "time": { "from": "now-30m", "to": "now" },
+  "schemaVersion": 39,
+  "panels": [
+    {
+      "type": "stat", "title": "Vídeos na fila (aguardando worker)",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum(rabbitmq_queue_messages_ready{queue=\"videos.processar\"}) or vector(0)" }]
+    },
+    {
+      "type": "stat", "title": "Em processamento agora",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum(rabbitmq_queue_messages_unacked{queue=\"videos.processar\"}) or vector(0)" }]
+    },
+    {
+      "type": "stat", "title": "Workers ativos",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum(up{job=\"worker\"})" }]
+    },
+    {
+      "type": "stat", "title": "Vídeos com erro (1h)",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "color": { "mode": "thresholds" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 1 }] } } },
+      "targets": [{ "expr": "round(sum(increase(videos_processados_total{status=\"ERRO\"}[1h])) or vector(0))" }]
+    },
+    {
+      "type": "timeseries", "title": "Vídeos enviados x processados (por minuto)",
+      "gridPos": { "x": 0, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "sum(rate(videos_enviados_total[1m])) * 60", "legendFormat": "enviados" },
+        { "expr": "sum by (status) (rate(videos_processados_total[1m])) * 60", "legendFormat": "{{status}}" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Tempo de processamento (p50 / p95)",
+      "gridPos": { "x": 12, "y": 5, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.5, sum by (le) (rate(video_processamento_segundos_bucket[5m])))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(video_processamento_segundos_bucket[5m])))", "legendFormat": "p95" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Fila de vídeos",
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "sum(rabbitmq_queue_messages_ready{queue=\"videos.processar\"})", "legendFormat": "aguardando" },
+        { "expr": "sum(rabbitmq_queue_messages_unacked{queue=\"videos.processar\"})", "legendFormat": "em processamento" }
+      ]
+    },
+    {
+      "type": "timeseries", "title": "Latência da API p95 por rota",
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le, rota) (rate(http_requisicao_segundos_bucket{rota!=\"GET /metrics\"}[5m])))", "legendFormat": "{{rota}}" }
+      ]
+    }
+  ]
+}

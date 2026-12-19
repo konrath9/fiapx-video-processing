@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FIAP X - Processador de Vídeos</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #222; }
+  section { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  input, button { font: inherit; padding: 6px 10px; margin: 4px 4px 4px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { text-align: left; padding: 6px; border-bottom: 1px solid #eee; }
+  .ERRO { color: #b00020; } .CONCLUIDO { color: #1b7f3b; } .PROCESSANDO { color: #9a6700; }
+  #msg { min-height: 1.2em; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<h1>FIAP X - Processador de Vídeos</h1>
+<p id="msg"></p>
+
+<section id="entrar">
+  <h2>Entrar</h2>
+  <input id="email" type="email" placeholder="e-mail" autocomplete="username">
+  <input id="senha" type="password" placeholder="senha (mín. 8)" autocomplete="current-password">
+  <button id="btnLogin">Entrar</button>
+  <button id="btnCadastro">Criar conta</button>
+</section>
+
+<div id="app" hidden>
+  <section>
+    <h2>Enviar vídeos</h2>
+    <input id="arquivos" type="file" accept="video/*" multiple>
+    <button id="btnEnviar">Enviar</button>
+    <button id="btnSair">Sair</button>
+  </section>
+  <section>
+    <h2>Meus vídeos</h2>
+    <table>
+      <thead><tr><th>Arquivo</th><th>Status</th><th>Frames</th><th></th></tr></thead>
+      <tbody id="lista"></tbody>
+    </table>
+  </section>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let token = sessionStorage.getItem("token");
+
+function msg(texto) { $("msg").textContent = texto || ""; }
+
+async function chamar(url, opcoes = {}) {
+  opcoes.headers = { ...(opcoes.headers || {}), ...(token ? { Authorization: "Bearer " + token } : {}) };
+  const r = await fetch(url, opcoes);
+  if (r.status === 401 && token) { sair(); throw new Error("sessão expirada"); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.erro || r.statusText); }
+  return r;
+}
+
+function credenciais() {
+  return { method: "POST", headers: { "Content-Type": "application/json" },
+           body: JSON.stringify({ email: $("email").value, senha: $("senha").value }) };
+}
+
+$("btnCadastro").onclick = async () => {
+  try { await chamar("/usuarios", credenciais()); msg("Conta criada, agora é só entrar."); } catch (e) { msg(e.message); }
+};
+
+$("btnLogin").onclick = async () => {
+  try {
+    token = (await (await chamar("/login", credenciais())).json()).token;
+    sessionStorage.setItem("token", token);
+    mostrar();
+  } catch (e) { msg(e.message); }
+};
+
+$("btnSair").onclick = () => sair();
+
+function sair() { token = null; sessionStorage.removeItem("token"); mostrar(); }
+
+$("btnEnviar").onclick = async () => {
+  const form = new FormData();
+  for (const f of $("arquivos").files) form.append("video", f);
+  if (!form.has("video")) return msg("Escolha ao menos um vídeo.");
+  try {
+    const aceitos = await (await chamar("/videos", { method: "POST", body: form })).json();
+    msg(aceitos.length + " vídeo(s) na fila.");
+    $("arquivos").value = "";
+    atualizar();
+  } catch (e) { msg(e.message); }
+};
+
+async function baixar(v) {
+  const r = await chamar(v.download_url);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = v.nome_arquivo.replace(/\.[^.]+$/, "") + "_frames.zip";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+async function atualizar() {
+  if (!token) return;
+  try {
+    const videos = await (await chamar("/videos")).json();
+    $("lista").replaceChildren(...videos.map((v) => {
+      const tr = document.createElement("tr");
+      const celula = (texto) => { const td = document.createElement("td"); td.textContent = texto; tr.append(td); return td; };
+      celula(v.nome_arquivo);
+      const st = celula(v.status); st.className = v.status; if (v.erro) st.title = v.erro;
+      celula(v.frames ?? "");
+      const acao = celula("");
+      if (v.download_url) { const b = document.createElement("button"); b.textContent = "Baixar zip"; b.onclick = () => baixar(v).catch((e) => msg(e.message)); acao.append(b); }
+      return tr;
+    }));
+  } catch (e) { msg(e.message); }
+}
+
+function mostrar() {
+  $("entrar").hidden = !!token;
+  $("app").hidden = !token;
+  atualizar();
+}
+
+setInterval(atualizar, 3000);
+mostrar();
+</script>
+</body>
+</html>

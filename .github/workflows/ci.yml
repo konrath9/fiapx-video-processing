@@ -1,0 +1,91 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    name: Lint e testes (unitários + integração)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: fiapx
+          POSTGRES_PASSWORD: fiapx
+          POSTGRES_DB: fiapx_test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U fiapx" --health-interval 5s --health-retries 20
+      rabbitmq:
+        image: rabbitmq:4-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: fiapx
+          RABBITMQ_DEFAULT_PASS: fiapx
+        ports: ["5672:5672"]
+        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 10s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://fiapx:fiapx@localhost:5432/fiapx_test
+      TEST_RABBITMQ_URL: amqp://fiapx:fiapx@localhost:5672/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go vet ./...
+      - name: Testes com race detector e cobertura
+        run: go test -race -count=1 -coverpkg=./internal/... -coverprofile=coverage.out ./...
+      - name: Cobertura mínima de 80%
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "Cobertura total: ${total}%" | tee -a "$GITHUB_STEP_SUMMARY"
+          awk -v t="$total" 'BEGIN { exit (t < 80) }'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cobertura
+          path: coverage.out
+
+  e2e:
+    name: Ponta a ponta (docker compose)
+    needs: testes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build --wait
+      - run: bash scripts/smoke.sh
+      - if: failure()
+        run: docker compose logs
+
+  publicar:
+    name: Publicar imagens no GHCR
+    needs: e2e
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        alvo: [api, worker]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.alvo }}
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/${{ matrix.alvo }}:latest
+            ghcr.io/${{ github.repository }}/${{ matrix.alvo }}:${{ github.sha }}
