@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -58,6 +59,24 @@ func TestPgStoreFluxoCompleto(t *testing.T) {
 	id, err := s.CriarVideo(ctx, ana.ID, "ferias.mp4")
 	if err != nil {
 		t.Fatal(err)
+	}
+	contem := func() bool {
+		pendentes, err := s.NaoPublicados(ctx, time.Now().Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pendentes {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !contem() {
+		t.Fatal("vídeo recém-criado deveria estar na outbox")
+	}
+	if err := s.MarcarPublicado(ctx, id); err != nil || contem() {
+		t.Fatalf("vídeo publicado deveria sair da outbox (err=%v)", err)
 	}
 	if _, err := s.BuscarVideo(ctx, ana.ID, "nao-e-uuid"); !errors.Is(err, ErrNaoEncontrado) {
 		t.Fatalf("id inválido deveria ser ErrNaoEncontrado, veio %v", err)

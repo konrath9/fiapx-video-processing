@@ -171,20 +171,24 @@ func (s *Server) receber(ctx context.Context, usuario string, fh *multipart.File
 	if err != nil {
 		return Video{}, err
 	}
-	// No disco o arquivo leva o id, nunca o nome enviado pelo usuário (evita path traversal).
-	caminho := filepath.ToSlash(filepath.Join("uploads", id+strings.ToLower(filepath.Ext(nome))))
+	caminho := caminhoUpload(id, nome)
 	if err := salvar(fh, filepath.Join(s.DataDir, caminho)); err != nil {
 		s.marcarErro(ctx, id, err)
 		return Video{}, err
 	}
-	if err := s.Fila.Publish(ctx, queue.FilaProcessar, queue.ProcessarVideo{VideoID: id, Caminho: caminho}); err != nil {
-		// ponytail: sem outbox, se a API cair entre o INSERT e o publish o vídeo fica PENDENTE para sempre; outbox se isso aparecer.
-		s.marcarErro(ctx, id, err)
-		return Video{}, err
+	// Daqui em diante o vídeo está salvo (linha no banco + arquivo): se a fila falhar,
+	// a outbox (RepublicarPendentes) entrega depois. Por isso a resposta é 202 mesmo assim.
+	if err := s.publicar(ctx, id, caminho); err != nil {
+		slog.Warn("vídeo aceito mas não publicado; a outbox tenta de novo", "video_id", id, "erro", err)
 	}
 	videosEnviados.Inc()
 	agora := time.Now()
 	return Video{ID: id, NomeArquivo: nome, Status: queue.Pendente, CriadoEm: agora, AtualizadoEm: agora}, nil
+}
+
+// No disco o arquivo leva o id, nunca o nome enviado pelo usuário (evita path traversal).
+func caminhoUpload(id, nome string) string {
+	return filepath.ToSlash(filepath.Join("uploads", id+strings.ToLower(filepath.Ext(nome))))
 }
 
 func (s *Server) marcarErro(ctx context.Context, id string, causa error) {

@@ -68,15 +68,29 @@ func run() error {
 	}()
 
 	maxMB, _ := strconv.ParseInt(env("MAX_UPLOAD_MB", "500"), 10, 64)
+	app := &api.Server{
+		Store:         store,
+		Fila:          fila,
+		Auth:          api.Auth{Segredo: []byte(segredo), Validade: time.Hour},
+		DataDir:       env("DATA_DIR", "./data"),
+		MaxUploadByte: maxMB << 20,
+	}
+	go func() {
+		tique := time.NewTicker(30 * time.Second)
+		defer tique.Stop()
+		for {
+			app.RepublicarPendentes(ctx, 2*time.Minute)
+			select {
+			case <-ctx.Done():
+				return
+			case <-tique.C:
+			}
+		}
+	}()
+
 	srv := &http.Server{
-		Addr: ":" + env("PORT", "8080"),
-		Handler: (&api.Server{
-			Store:         store,
-			Fila:          fila,
-			Auth:          api.Auth{Segredo: []byte(segredo), Validade: time.Hour},
-			DataDir:       env("DATA_DIR", "./data"),
-			MaxUploadByte: maxMB << 20,
-		}).Routes(),
+		Addr:              ":" + env("PORT", "8080"),
+		Handler:           app.Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

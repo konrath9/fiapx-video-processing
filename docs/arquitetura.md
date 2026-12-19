@@ -133,24 +133,25 @@ A fila é o que separa a **velocidade de chegada** da **velocidade de processame
 RabbitMQ em vez de derrubar a API. Cada elo da corrente foi pensado para não perder mensagem:
 
 1. **API → fila:** a fila é `durable` e a mensagem é `persistent` (sobrevivem a restart do broker). A API usa
-   **publisher confirms**: só responde `202` depois que o RabbitMQ confirmou que gravou. Se a fila estiver fora, o
-   cliente recebe `503` e o vídeo fica `ERRO`. Nunca um "ok" falso.
-2. **Fila → worker:** `ack` manual, enviado só **depois** de publicar o resultado. Se o worker morrer no meio do
+   **publisher confirms** e só marca o vídeo como publicado (`publicado_em`) depois que o RabbitMQ confirmou que gravou.
+2. **Outbox:** a API só responde `202` depois de gravar o vídeo no banco e o arquivo no volume. Se o publish falhar
+   (fila fora, ou a API caiu entre o `INSERT` e o publish), o vídeo continua com `publicado_em` nulo. A cada 30 s a
+   API republica esses vídeos (os com mais de 2 min, para não pegar um upload ainda sendo gravado). Se o arquivo não
+   existe, o upload foi interrompido e o vídeo vira `ERRO`. A tabela `videos` é a própria outbox: não precisa de
+   tabela extra porque a mensagem é só o id e o caminho do arquivo. **Testado:** um vídeo inserido sem publicar foi
+   republicado e concluído no ciclo seguinte.
+3. **Fila → worker:** `ack` manual, enviado só **depois** de publicar o resultado. Se o worker morrer no meio do
    ffmpeg, o RabbitMQ devolve a mensagem para outro worker. **Testado:** com 2 workers, matamos (`docker kill`) o
    que estava processando um vídeo de 15 min, e o outro assumiu e concluiu (900 frames).
-3. **`prefetch = concorrência`:** cada worker segura só as mensagens que consegue processar. O resto fica na fila,
+4. **`prefetch = concorrência`:** cada worker segura só as mensagens que consegue processar. O resto fica na fila,
    disponível para réplicas novas.
-4. **Idempotência:** como a entrega é *at-least-once*, uma mensagem pode chegar duas vezes. O `UPDATE` só altera vídeos
-   que ainda não estão em `CONCLUIDO`/`ERRO`, então uma reentrega atrasada não regride o status nem manda e-mail
-   repetido.
-5. **Desligamento:** se o worker recebe SIGTERM no meio de um vídeo, ele **não** marca ERRO. A mensagem fica sem ack
+5. **Idempotência:** como a entrega é *at-least-once* (e a outbox pode republicar), uma mensagem pode chegar duas
+   vezes. O `UPDATE` só altera vídeos que ainda não estão em `CONCLUIDO`/`ERRO`, então uma reentrega atrasada não
+   regride o status nem manda e-mail repetido.
+6. **Desligamento:** se o worker recebe SIGTERM no meio de um vídeo, ele **não** marca ERRO. A mensagem fica sem ack
    e volta para a fila.
 
 **Teste de pico:** 30 uploads simultâneos com 4 workers. Os 30 foram aceitos (`202`) e os 30 concluídos.
-
-**Limite conhecido:** entre o `INSERT` do vídeo e o publish na fila não há outbox. Se a API cair exatamente entre os
-dois passos, o vídeo fica `PENDENTE`. A Fase 4 resolveu isso com outbox transacional (MassTransit). Aqui ficou fora
-porque a janela é de milissegundos e o cliente pode reenviar.
 
 ## 6. Segurança
 
@@ -211,12 +212,15 @@ erDiagram
         text zip_path
         int frames
         text erro
+        timestamptz publicado_em "nulo = ainda na outbox"
         timestamptz criado_em
         timestamptz atualizado_em
     }
 ```
 
-Índice `(usuario_id, criado_em DESC)` atende a listagem "meus vídeos, mais recentes primeiro".
+Índice `(usuario_id, criado_em DESC)` atende a listagem "meus vídeos, mais recentes primeiro". O índice parcial
+`(criado_em) WHERE publicado_em IS NULL` atende a outbox e fica praticamente vazio, já que quase todo vídeo é
+publicado na hora.
 
 ## 10. Decisões
 
@@ -227,5 +231,6 @@ erDiagram
 | Dois serviços (API + worker) | Serviço separado de notificação ou de autenticação | O ponto de escala é o ffmpeg. Separar e-mail e login só aumentaria deploys sem ganho real |
 | RabbitMQ | Kafka | O padrão é fila de trabalho com ack por mensagem e redistribuição entre consumidores, que é exatamente o modelo do RabbitMQ. Kafka brilha em log de eventos/replay, que não é o caso |
 | Worker publica o resultado na fila em vez de gravar no banco | Worker com acesso ao Postgres | Mantém um único dono do banco (lição da Fase 4) e o worker sem credenciais |
+| PostgreSQL sem Redis | Redis como cache (sugerido no enunciado) | Não há leitura pesada para cachear. A listagem é uma consulta indexada por usuário, e o estado que precisa sobreviver a falhas (vídeos, fila) já está no Postgres e no RabbitMQ. Redis entraria se a listagem virasse gargalo |
 | Polling do status | WebSocket/SSE | Mais simples. A página consulta a cada 3 s |
 | Mailpit | SES/SendGrid | Roda local, sem conta. A troca é só de endereço SMTP + autenticação |

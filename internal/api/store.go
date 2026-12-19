@@ -44,6 +44,9 @@ type Store interface {
 	BuscarVideo(ctx context.Context, usuarioID, id string) (Video, error)
 	// AtualizarVideo aplica um resultado do worker e devolve e-mail do dono e nome do arquivo.
 	AtualizarVideo(ctx context.Context, r queue.ResultadoVideo) (email, nome string, err error)
+	MarcarPublicado(ctx context.Context, id string) error
+	// NaoPublicados devolve vídeos PENDENTE criados antes de `antes` que ainda não chegaram à fila.
+	NaoPublicados(ctx context.Context, antes time.Time) ([]Video, error)
 }
 
 type PgStore struct{ DB *pgxpool.Pool }
@@ -80,8 +83,22 @@ func scanVideo(row pgx.Row) (Video, error) {
 }
 
 func (s *PgStore) ListarVideos(ctx context.Context, usuarioID string) ([]Video, error) {
-	rows, err := s.DB.Query(ctx,
-		`SELECT `+colunasVideo+` FROM videos WHERE usuario_id = $1 ORDER BY criado_em DESC`, usuarioID)
+	return coletar(s.DB.Query(ctx,
+		`SELECT `+colunasVideo+` FROM videos WHERE usuario_id = $1 ORDER BY criado_em DESC`, usuarioID))
+}
+
+func (s *PgStore) MarcarPublicado(ctx context.Context, id string) error {
+	_, err := s.DB.Exec(ctx, `UPDATE videos SET publicado_em = now() WHERE id = $1`, id)
+	return err
+}
+
+func (s *PgStore) NaoPublicados(ctx context.Context, antes time.Time) ([]Video, error) {
+	return coletar(s.DB.Query(ctx, `SELECT `+colunasVideo+` FROM videos
+		WHERE publicado_em IS NULL AND status = 'PENDENTE' AND criado_em < $1
+		ORDER BY criado_em LIMIT 100`, antes))
+}
+
+func coletar(rows pgx.Rows, err error) ([]Video, error) {
 	if err != nil {
 		return nil, err
 	}

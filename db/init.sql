@@ -18,9 +18,13 @@ CREATE TABLE IF NOT EXISTS videos (
     zip_path       TEXT,                    -- relativo ao volume compartilhado
     frames         INT,
     erro           TEXT,
+    publicado_em   TIMESTAMPTZ,             -- quando o RabbitMQ confirmou a mensagem; nulo = ainda na outbox
     criado_em      TIMESTAMPTZ NOT NULL DEFAULT now(),
     atualizado_em  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Atende a listagem "meus vídeos, mais recentes primeiro".
 CREATE INDEX IF NOT EXISTS ix_videos_usuario_criado ON videos (usuario_id, criado_em DESC);
+
+-- Atende a outbox: vídeos aceitos que ainda não chegaram à fila (normalmente zero linhas).
+CREATE INDEX IF NOT EXISTS ix_videos_nao_publicados ON videos (criado_em) WHERE publicado_em IS NULL;

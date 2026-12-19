@@ -29,11 +29,12 @@ type fakeStore struct {
 	usuarios map[string]Usuario // por e-mail
 	videos   map[string]*Video
 	donos    map[string]string // video -> usuario
+	pubs     map[string]bool   // video -> publicado na fila
 	seq      int
 }
 
 func novoFakeStore() *fakeStore {
-	return &fakeStore{usuarios: map[string]Usuario{}, videos: map[string]*Video{}, donos: map[string]string{}}
+	return &fakeStore{usuarios: map[string]Usuario{}, videos: map[string]*Video{}, donos: map[string]string{}, pubs: map[string]bool{}}
 }
 
 func (f *fakeStore) CriarUsuario(_ context.Context, email, hash string) error {
@@ -111,6 +112,25 @@ func (f *fakeStore) AtualizarVideo(_ context.Context, r queue.ResultadoVideo) (s
 	return "", v.NomeArquivo, nil
 }
 
+func (f *fakeStore) MarcarPublicado(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pubs[id] = true
+	return nil
+}
+
+func (f *fakeStore) NaoPublicados(_ context.Context, antes time.Time) ([]Video, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := []Video{}
+	for id, v := range f.videos {
+		if !f.pubs[id] && v.Status == queue.Pendente && !v.CriadoEm.After(antes) {
+			out = append(out, *v)
+		}
+	}
+	return out, nil
+}
+
 type fakeFila struct {
 	mu   sync.Mutex
 	msgs []queue.ProcessarVideo
@@ -132,6 +152,7 @@ func (f *fakeFila) Publish(_ context.Context, _ string, v any) error {
 type ambiente struct {
 	t     *testing.T
 	srv   *httptest.Server
+	app   *Server
 	store *fakeStore
 	fila  *fakeFila
 	dir   string
@@ -147,6 +168,7 @@ func novoAmbiente(t *testing.T) *ambiente {
 		DataDir:       a.dir,
 		MaxUploadByte: 10 << 20,
 	}
+	a.app = s
 	a.srv = httptest.NewServer(s.Routes())
 	t.Cleanup(a.srv.Close)
 	return a
@@ -263,6 +285,9 @@ func TestUploadDeVariosVideosEnfileiraCadaUm(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(a.dir, m.Caminho)); err != nil {
 			t.Errorf("arquivo não foi salvo: %v", err)
 		}
+		if !a.store.pubs[m.VideoID] {
+			t.Errorf("vídeo %s publicado mas não marcado, a outbox reenviaria", m.VideoID)
+		}
 	}
 	if aceitos[1].NomeArquivo != "passwd.MOV" {
 		t.Errorf("nome deveria perder o diretório, veio %q", aceitos[1].NomeArquivo)
@@ -280,16 +305,42 @@ func TestUploadRecusaFormatoInvalidoSemEnfileirarNada(t *testing.T) {
 	}
 }
 
-func TestUploadComFilaForaMarcaErro(t *testing.T) {
+// Pico com o RabbitMQ fora: o vídeo é aceito e a outbox entrega quando a fila volta.
+func TestUploadComFilaForaAceitaEOutboxEntregaDepois(t *testing.T) {
 	a := novoAmbiente(t)
 	token := a.usuario("ana@exemplo.com")
 	a.fila.err = errors.New("rabbit fora")
 
-	esperar(t, a.upload(token, "video.mp4"), http.StatusServiceUnavailable)
-	for _, v := range a.store.videos {
-		if v.Status != queue.Erro {
-			t.Fatalf("vídeo deveria ficar ERRO, ficou %s", v.Status)
-		}
+	esperar(t, a.upload(token, "video.mp4"), http.StatusAccepted)
+	a.app.RepublicarPendentes(context.Background(), 0) // fila ainda fora: não perde nada
+	if len(a.fila.msgs) != 0 || len(a.store.pubs) != 0 {
+		t.Fatal("nada deveria constar como publicado com a fila fora")
+	}
+
+	a.fila.err = nil
+	a.app.RepublicarPendentes(context.Background(), 0)
+	if len(a.fila.msgs) != 1 || len(a.store.pubs) != 1 {
+		t.Fatalf("outbox deveria publicar 1 vídeo, publicou %d", len(a.fila.msgs))
+	}
+	if v := a.store.videos[a.fila.msgs[0].VideoID]; v.Status != queue.Pendente {
+		t.Fatalf("vídeo deveria seguir PENDENTE, ficou %s", v.Status)
+	}
+
+	a.app.RepublicarPendentes(context.Background(), 0) // já publicado: não reenvia
+	if len(a.fila.msgs) != 1 {
+		t.Fatalf("outbox reenviou vídeo já publicado: %d mensagens", len(a.fila.msgs))
+	}
+}
+
+// A API caiu depois do INSERT e antes de gravar o arquivo: o vídeo vira ERRO em vez de ficar PENDENTE.
+func TestOutboxMarcaErroQuandoArquivoNaoExiste(t *testing.T) {
+	a := novoAmbiente(t)
+	id, _ := a.store.CriarVideo(context.Background(), "u1", "sumiu.mp4")
+	a.store.videos[id].CriadoEm = time.Now().Add(-time.Hour)
+
+	a.app.RepublicarPendentes(context.Background(), time.Minute)
+	if v := a.store.videos[id]; v.Status != queue.Erro || len(a.fila.msgs) != 0 {
+		t.Fatalf("esperado ERRO sem publicar, veio %s com %d mensagens", v.Status, len(a.fila.msgs))
 	}
 }
 
