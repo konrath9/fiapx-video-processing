@@ -6,3 +6,9 @@ coverage.out
 
 # material de entrega (fica só local)
 docs/roteiro-video.md
+docs/entrega*
+*.pdf
+
+# editor
+.vscode/
+.idea/
